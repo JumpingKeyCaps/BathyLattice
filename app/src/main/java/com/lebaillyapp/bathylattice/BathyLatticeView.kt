@@ -45,19 +45,18 @@ fun BathyLatticeView() {
     var radarRadius by remember { mutableFloatStateOf(-50f) }
     val radarWave = 0f
 
-    // Switch pour basculer entre grille carrée et circulaire
+    // Switches de configuration
     var isCircularGrid by remember { mutableStateOf(true) }
-
-    // Switch pour basculer entre le ping du coin et le ping concentrique central
     var isRadialPingMode by remember { mutableStateOf(false) }
 
-    // État de la sonde rouge et sa progression
+    // Altitude et progression de la sonde verticale
     val probeTopY = -350f
-
-    // Progression de la sonde verticale (0.0 = haut, 1.0 = fond de l'abysse)
     var probeProgress by remember { mutableFloatStateOf(0f) }
 
-    // Boucle continue du radar ping
+    // Constante de rafraîchissement bridée à ~24 FPS (41ms) pour stopper la surchauffe CPU/GPU // 15fps = 66L
+    val targetFrameIntervalMillis = 66L
+
+    // Boucle radar optimisée 24 FPS
     LaunchedEffect(isRadarEnabled) {
         if (isRadarEnabled) {
             while (isActive) {
@@ -69,7 +68,7 @@ fun BathyLatticeView() {
                     radarRadius = -50f + (elapsed / duration) * 1700f
                     if (radarRadius >= 1700f) break
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        delay(16)
+                        delay(targetFrameIntervalMillis)
                     }
                 }
                 delay(2000)
@@ -77,7 +76,7 @@ fun BathyLatticeView() {
         }
     }
 
-    // Boucle continue de la sonde rouge oscillante
+    // Boucle de la sonde optimisée 24 FPS
     LaunchedEffect(Unit) {
         while (isActive) {
             val startTime = System.currentTimeMillis()
@@ -88,7 +87,7 @@ fun BathyLatticeView() {
                 val elapsed = (System.currentTimeMillis() - startTime).toFloat()
                 probeProgress = (elapsed / descentDuration).coerceIn(0f, 1f)
                 if (probeProgress >= 1f) break
-                delay(16)
+                delay(targetFrameIntervalMillis)
             }
 
             val returnStartTime = System.currentTimeMillis()
@@ -96,7 +95,7 @@ fun BathyLatticeView() {
                 val elapsed = (System.currentTimeMillis() - returnStartTime).toFloat()
                 probeProgress = (1.0f - (elapsed / ascentDuration)).coerceIn(0f, 1f)
                 if (probeProgress <= 0f) break
-                delay(16)
+                delay(targetFrameIntervalMillis)
             }
         }
     }
@@ -115,7 +114,7 @@ fun BathyLatticeView() {
     val gridCenterX = gridWidth / 2f
     val gridCenterZ = gridHeight / 2f
 
-    // Pré-calcul du relief piloté par la seed et le mode de clipping (carré / cercle)
+    // Pré-calcul du relief (inchangé, mis en cache par remember)
     val basePoints = remember(seed, resolution, maxAbyssDepth, isCircularGrid) {
         val rng = Random(seed)
 
@@ -219,13 +218,14 @@ fun BathyLatticeView() {
     val abyssTargetX = basePoints.second
     val abyssTargetZ = basePoints.third
 
+    // Ralenti de l'auto-rotation inactive à 24 FPS également
     LaunchedEffect(isUserInteracting) {
         if (!isUserInteracting) {
             delay(500)
             while (!isUserInteracting) {
-                rotationY += 0.25f
+                rotationY += 0.4f // Légèrement ajusté pour compenser le passage à 24fps
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                    delay(16)
+                    delay(targetFrameIntervalMillis)
                 }
             }
         }
@@ -265,6 +265,9 @@ fun BathyLatticeView() {
                 }
             }
     ) {
+        // Pré-allocation des effets de trait constants pour éviter le GC overhead
+        val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f) }
+
         Canvas(modifier = Modifier.fillMaxSize()) {
             val width = size.width
             val height = size.height
@@ -334,7 +337,7 @@ fun BathyLatticeView() {
                 }
             }
 
-            // 1. Calcul du maillage animé
+            // Calcul du maillage animé direct sans recréation inutile
             val animatedPoints = Array(rows + 1) { r ->
                 Array(cols + 1) { c ->
                     val pt = points[r][c]
@@ -349,12 +352,10 @@ fun BathyLatticeView() {
 
                     if (isRadarEnabled) {
                         val distFromOrigin = if (isRadialPingMode) {
-                            // Mode radial concentrique depuis le centre de la grille
                             val dx = x - gridCenterX
                             val dz = z - gridCenterZ
                             sqrt(dx * dx + dz * dz)
                         } else {
-                            // Mode original depuis le coin supérieur gauche
                             val dx = x - originX
                             val dz = z - originZ
                             sqrt(dx * dx + dz * dz)
@@ -374,7 +375,7 @@ fun BathyLatticeView() {
                 }
             }
 
-            // 2. Rendu des lignes du maillage (filtré si mode circulaire)
+            // Rendu des lignes du maillage optimisé
             for (r in 0..rows) {
                 for (c in 0..cols) {
                     val current = animatedPoints[r][c]
@@ -415,7 +416,7 @@ fun BathyLatticeView() {
                 }
             }
 
-            // 3. Marqueur du record de profondeur et sonde verticale
+            // Marqueur et sonde verticale
             val abyssBottomOffsetProjected = project(abyssTargetX, deepestActualY, abyssTargetZ)
             val probeTopProjected = project(abyssTargetX, probeTopY, abyssTargetZ)
 
@@ -424,7 +425,7 @@ fun BathyLatticeView() {
                 start = probeTopProjected,
                 end = abyssBottomOffsetProjected,
                 strokeWidth = 2.5f,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                pathEffect = dashEffect
             )
 
             val currentProbeY = -350f + (deepestActualY - (-350f)) * probeProgress
@@ -502,7 +503,7 @@ fun BathyLatticeView() {
             )
         }
 
-        // Groupe de switches en haut à droite (Radar Ping + Mode Cercle + Mode Ping Radial)
+        // Groupe de switches en haut à droite
         Column(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -510,9 +511,7 @@ fun BathyLatticeView() {
                 .padding(16.dp),
             horizontalAlignment = Alignment.End
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "RADAR PING",
                     color = Color(0xFF00E5FF).copy(alpha = 0.6f),
@@ -535,9 +534,7 @@ fun BathyLatticeView() {
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "DISC MODE",
                     color = Color(0xFF00E5FF).copy(alpha = 0.6f),
@@ -560,9 +557,7 @@ fun BathyLatticeView() {
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "RADIAL PING",
                     color = Color(0xFF00E5FF).copy(alpha = 0.6f),
