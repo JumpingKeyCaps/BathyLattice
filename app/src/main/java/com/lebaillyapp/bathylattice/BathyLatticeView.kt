@@ -50,13 +50,13 @@ fun BathyLatticeView() {
     var isRadialPingMode by remember { mutableStateOf(false) }
 
     // Altitude et progression de la sonde verticale
-    val probeTopY = -350f
+    val probeTopY = -450f
     var probeProgress by remember { mutableFloatStateOf(0f) }
 
-    // Constante de rafraîchissement bridée à ~24 FPS (41ms) pour stopper la surchauffe CPU/GPU // 15fps = 66L
+    // Framerate bridé à ~15 FPS (66ms)
     val targetFrameIntervalMillis = 66L
 
-    // Boucle radar optimisée 24 FPS
+    // Boucle radar
     LaunchedEffect(isRadarEnabled) {
         if (isRadarEnabled) {
             while (isActive) {
@@ -76,7 +76,7 @@ fun BathyLatticeView() {
         }
     }
 
-    // Boucle de la sonde optimisée 24 FPS
+    // Boucle de la sonde
     LaunchedEffect(Unit) {
         while (isActive) {
             val startTime = System.currentTimeMillis()
@@ -114,7 +114,7 @@ fun BathyLatticeView() {
     val gridCenterX = gridWidth / 2f
     val gridCenterZ = gridHeight / 2f
 
-    // Pré-calcul du relief (inchangé, mis en cache par remember)
+    // Pré-calcul du relief
     val basePoints = remember(seed, resolution, maxAbyssDepth, isCircularGrid) {
         val rng = Random(seed)
 
@@ -218,12 +218,12 @@ fun BathyLatticeView() {
     val abyssTargetX = basePoints.second
     val abyssTargetZ = basePoints.third
 
-    // Ralenti de l'auto-rotation inactive à 24 FPS également
+    // Auto-rotation à 15 FPS
     LaunchedEffect(isUserInteracting) {
         if (!isUserInteracting) {
             delay(500)
             while (!isUserInteracting) {
-                rotationY += 0.4f // Légèrement ajusté pour compenser le passage à 24fps
+                rotationY += 0.65f
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                     delay(targetFrameIntervalMillis)
                 }
@@ -265,7 +265,6 @@ fun BathyLatticeView() {
                 }
             }
     ) {
-        // Pré-allocation des effets de trait constants pour éviter le GC overhead
         val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f) }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
@@ -337,7 +336,7 @@ fun BathyLatticeView() {
                 }
             }
 
-            // Calcul du maillage animé direct sans recréation inutile
+            // 1. Calcul du maillage animé
             val animatedPoints = Array(rows + 1) { r ->
                 Array(cols + 1) { c ->
                     val pt = points[r][c]
@@ -375,7 +374,7 @@ fun BathyLatticeView() {
                 }
             }
 
-            // Rendu des lignes du maillage optimisé
+            // 2. Rendu des lignes du maillage
             for (r in 0..rows) {
                 for (c in 0..cols) {
                     val current = animatedPoints[r][c]
@@ -416,7 +415,62 @@ fun BathyLatticeView() {
                 }
             }
 
-            // Marqueur et sonde verticale
+            // 2b. Bordure circulaire 3D fermant le disque en mode DISC MODE
+            if (isCircularGrid) {
+                val ringSegments = 72
+                val ringRadius = gridWidth / 2f
+                val baseRingColor = Color(0xFF00E5FF).copy(alpha = 0.65f)
+
+                for (i in 0 until ringSegments) {
+                    val angle1 = (i.toFloat() / ringSegments) * (Math.PI.toFloat() * 2f)
+                    val angle2 = ((i + 1).toFloat() / ringSegments) * (Math.PI.toFloat() * 2f)
+
+                    val x1 = gridCenterX + cos(angle1) * ringRadius
+                    val z1 = gridCenterZ + sin(angle1) * ringRadius
+
+                    val x2 = gridCenterX + cos(angle2) * ringRadius
+                    val z2 = gridCenterZ + sin(angle2) * ringRadius
+
+                    val segmentGlow = if (isRadarEnabled) {
+                        val midX = (x1 + x2) * 0.5f
+                        val midZ = (z1 + z2) * 0.5f
+                        val distFromOrigin = if (isRadialPingMode) {
+                            ringRadius
+                        } else {
+                            val dx = midX - originX
+                            val dz = midZ - originZ
+                            sqrt(dx * dx + dz * dz)
+                        }
+                        val distToWaveFront = abs(distFromOrigin - radarRadius)
+                        (1.0f - (distToWaveFront / 20.0f)).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+
+                    val ringColor = if (segmentGlow > 0f) {
+                        Color(
+                            red = kotlin.math.min(1f, baseRingColor.red + segmentGlow * 0.9f),
+                            green = kotlin.math.min(1f, baseRingColor.green + segmentGlow * 0.95f),
+                            blue = 1f,
+                            alpha = kotlin.math.min(1f, baseRingColor.alpha + segmentGlow * 0.35f)
+                        )
+                    } else {
+                        baseRingColor
+                    }
+                    val ringStroke = if (segmentGlow > 0f) 1.5f + segmentGlow * 1.5f else 1.5f
+
+                    val pStart = project(x1, 0f, z1)
+                    val pEnd = project(x2, 0f, z2)
+                    drawLine(
+                        color = ringColor,
+                        start = pStart,
+                        end = pEnd,
+                        strokeWidth = ringStroke
+                    )
+                }
+            }
+
+            // 3. Marqueur et sonde verticale
             val abyssBottomOffsetProjected = project(abyssTargetX, deepestActualY, abyssTargetZ)
             val probeTopProjected = project(abyssTargetX, probeTopY, abyssTargetZ)
 
@@ -428,7 +482,7 @@ fun BathyLatticeView() {
                 pathEffect = dashEffect
             )
 
-            val currentProbeY = -350f + (deepestActualY - (-350f)) * probeProgress
+            val currentProbeY = probeTopY + (deepestActualY - probeTopY) * probeProgress
             val currentProbeOffsetProjected = project(abyssTargetX, currentProbeY, abyssTargetZ)
 
             drawCircle(
